@@ -3,18 +3,18 @@ import numpy as np
 import math
 import os
 
-Tskin_set = 33.4 # neutral threshold for the mean skin temperature
-Tcore_set = 36.8 # neutral threshold for the core body temperature
-Tfat_set = 36  # neutral threshold for the core body temperature
-Tmuscle_set = 36  # neutral threshold for the core body temperature
-Tcb_set = 36  # neutral threshold for the core body temperature
-Tar_set = 36  # neutral threshold for the core body temperature
-Tve_set = 36  # neutral threshold for the core body temperature
+Tskin_set = 33.7 # neutral threshold for the mean skin temperature
+Tcore_set = 36.8# neutral threshold for the core body temperature
+Tfat_set = 36
+Tmuscle_set = 36
+Tcb_set = 36
+Tar_set = 36
+Tve_set = 36
 
 C_SW = 170  # coefficient of sweating
 C_DIL = 50  # coefficient of vasodilation
 C_STR = 0.5  # coefficient of vasoconstriction
-filename = 'Four_node_model.csv'
+filename = 'Four model.csv'
 
 
 
@@ -29,17 +29,20 @@ def two_nodes_optimized(
     length_time_simulation,  # length time simulation in minutes
     Tskin_set=Tskin_set,
     Tcore_set=Tcore_set,
+    c_sw=C_SW,
     c_dil=C_DIL,
     c_str=C_STR,
     wme=0,
     body_surface_area=1.8258,  # body surface area in m2
+    body_weight=74.4,  # body weight in kg
     p_atmospheric=101325,
+    max_skin_blood_flow=90,
     max_sweating=500,
     calculate_ce=False,
     w_max=1,
     dt=60,
     save_csv=True,
-    csv_name="Four_node_model_heat_loss.csv"
+    csv_name="F02-单节段多节点热量分析.csv"
 ):
     """Gagge two-node model with full intermediate variable logging."""
 
@@ -69,11 +72,22 @@ def two_nodes_optimized(
 
 
     e_skin = 0.1 * met
+    q_sensible = 0
+    w = 0
     e_rsw = 0
     e_diff = 0
+    e_max = 0
+    m_rsw = 0
+    q_res = 0
+    e_req = 0
+    r_ea = 0
+    r_ecl = 0
+    c_res = 0
     alfa = 0.1
-
-
+    h2o=0
+    h2o_max=35
+    drip=0
+    m_h2o=0
     # === 结果与日志 ===
     n_simulation = 0
     SET,T_CORE, T_SKIN, dT_CORE, dT_SKIN, W_SKIN = [], [], [], [], [], []
@@ -112,10 +126,19 @@ def two_nodes_optimized(
         h_t = h_r + h_cc
         r_a = 1.0 / (f_a_cl * h_t)
         t_op = (h_r * tr + h_cc * tdb) / h_t
+        i_a=1/h_t
+
+        term = (r_clo + i_a/ f_a_cl)
+        if clo <0.1:
+            i_m=0.5
+        else:
+            i_m=0.38
+        R_et = term * (1 / (16.5 * i_m)) * 1000
+        R_et_corr = R_et
         # 呼吸散热
         q_res = 0.0023 * m * (44.0 - vapor_pressure)
         c_res = 0.0014 * m * (34.0 - tdb)
-        temp_body_neutral = alfa * Tskin_set + (1 - alfa) * Tcore_set
+
         n_simulation += 1
         iteration_limit = 150
         t_cl = (r_a * t_skin + 0.155 * clo * t_op) / (r_a + 0.155 * clo)
@@ -137,16 +160,21 @@ def two_nodes_optimized(
             n_iterations += 1
             if n_iterations > iteration_limit:
                 raise StopIteration("Max iterations exceeded")
+
+
         m_cr = 0.92*rm
         m_ms = 0.05*rm+met_shivering
         m_fat = 0.01*rm
         m_sk = 0.017*rm
+
+
         BFB_core = 255.284
         BFB_muscle = (14.74+ met_shivering/1.163)
         BFB_fat = 3.5
         BFB_skin = re_bfb_sk
+
         BFB_cb  = BFB_skin+BFB_fat +BFB_muscle+BFB_core
-        # ====== CORE BLOOD FLOW HEAT EXCHANGE DEBUG ======
+
 
         B_core =  BFB_core * 1.067 * (t_cb - t_core)
         B_muscle = BFB_muscle *1.067*(t_cb-t_muscle)
@@ -167,20 +195,27 @@ def two_nodes_optimized(
 
         tc_sk = 0.97 * 3.73
         tc_cr = 0.97 * 25.07
-        tc_fat= 0.97 *11.16
-        tc_muscle = 0.97 *31.97
+        tc_fat= 0.97*11.16
+        tc_muscle = 0.97*31.97
         tc_cb = 7.196*1000
+
         d_t_cb = s_cb  / (tc_cb * dt)
+
+
+
         d_t_sk = (s_skin * body_surface_area) / (tc_sk * dt)
         d_t_cr = (s_core * body_surface_area) / (tc_cr * dt)
         d_t_ms = (s_muscle * body_surface_area) / (tc_muscle * dt)
         d_t_fa = (s_fat * body_surface_area) / (tc_fat * dt)
         d_t_cr = np.where(np.abs(d_t_cr) < 0.002, 0, d_t_cr)
+
+
         t_skin += d_t_sk
         t_core += d_t_cr
         t_muscle += d_t_ms
         t_fat += d_t_fa
         t_cb += d_t_cb
+
         # 控制信号
         sk_sig = t_skin - Tskin_set
         warm_sk = (sk_sig > 0) * sk_sig
@@ -189,17 +224,130 @@ def two_nodes_optimized(
         c_warm = (c_reg_sig > 0) * c_reg_sig
         c_cold = ((-1.0 * c_reg_sig) > 0) * (-1.0 * c_reg_sig)
         re_bfb_sk = (20+ c_dil * c_warm) / (1 + c_str * colds)
+
         r_ea = 1.0 / (lr * f_a_cl * h_cc)
         r_ecl = 0.155 * clo / (lr * i_cl)
-        e_max = (math.exp(18.6686 - 4030.183 / (t_skin + 235.0)) - vapor_pressure) / (r_ea + r_ecl)
-        met_shivering = 19.4* colds * c_cold
-        sig_sweat= 371.2*c_warm+33.64*warm_sk
-        sig_sweat = max(sig_sweat, 0)
-        e_sw = sig_sweat * 2**((sk_sig)/10)
-        w=0.06+0.94*e_sw/e_max
-        w=min(w,1)
-        e_skin = w * e_max
-        e_skin = min(e_skin,max_sweating)
+
+        met_shivering = 19.4 * colds * c_cold
+
+        dt = 60.0
+        H2O_MAX = 35.0
+        LAMBDA_H2O = 2430.0
+
+
+        p_sk_sat = math.exp(
+            18.6686 - 4030.183 / (t_skin + 235.0)
+        ) / 1000.0
+
+
+        if clo < 0.1:
+
+            sig_sweat = 371.2 * c_warm + 33.64 * warm_sk
+            sig_sweat = max(sig_sweat, 0)
+            e_sw = sig_sweat * 2 ** ((sk_sig) / 10)
+            e_sw = max(e_sw, 0)
+
+            e_max = (math.exp(18.6686 - 4030.183 / (t_skin + 235.0)) - vapor_pressure) / (r_ea + r_ecl)
+
+            w = 0.06 + 0.94 * (e_sw / e_max)
+            w = min(w, 1)
+            e_skin = w * e_max
+
+
+
+        else:
+
+            e_max = (math.exp(18.6686 - 4030.183 / (t_skin + 235.0)) - vapor_pressure) / R_et_corr
+            e_max = max(e_max, 0.0)
+
+            # regulatory sweating
+            sig_sweat = 371.2 * c_warm + 33.64 * warm_sk
+            sig_sweat = max(sig_sweat, 0.0)
+
+            e_sw = sig_sweat * 2 ** (sk_sig / 10.0)
+            e_sw = max(e_sw, 0.0)
+            e_sw = min(e_sw, max_sweating)
+
+            # skin water-based wettedness
+            w_sw_old = min(max(m_h2o / H2O_MAX, 0.0), 0.85)
+
+            # sweating efficiency
+            if w_sw_old < 0.5:
+                r_sw = 1.0
+            else:
+                r_sw = 1.0 - 0.5 * w_sw_old ** 2
+
+            r_sw = max(r_sw, 0.0)
+
+
+            if e_sw <= e_max:
+
+                # all sweat can evaporate directly
+                e_rew = e_sw
+
+                # no sweat accumulation
+                e_store = 0.0
+
+            else:
+
+                # evaporation limited
+                e_rew = r_sw * e_sw
+                e_rew = min(e_rew, e_max)
+
+                # only surplus sweat enters storage
+                e_store = max(e_sw - e_rew, 0.0)
+
+            # evaporation from stored water
+            remaining_capacity = max(e_max - e_rew, 0.0)
+
+            if m_h2o > 0:
+                e_storage = min(
+                    m_h2o * LAMBDA_H2O / dt,
+                    remaining_capacity
+                )
+            else:
+                e_storage = 0.0
+
+            # diffusive evaporation
+            remaining_capacity = max(
+                e_max - e_rew - e_storage,
+                0.0
+            )
+
+            e_diff = 0.06 * remaining_capacity
+
+            # total evaporative heat loss
+            e_skin = e_rew + e_storage + e_diff
+            e_skin = min(e_skin, e_max)
+
+            # update skin water only when storage exists
+            if e_store > 0 or m_h2o > 0:
+
+                dm_h2o_dt = (
+                                    e_store - e_storage
+                            ) / LAMBDA_H2O
+
+                m_h2o += dm_h2o_dt * dt
+
+            else:
+
+                dm_h2o_dt = 0.0
+                m_h2o = 0.0
+            # dripping
+            drip = 0.0
+
+            if m_h2o > H2O_MAX:
+                overflow = m_h2o - H2O_MAX
+                drip = overflow / dt
+                m_h2o = H2O_MAX
+
+            m_h2o = max(m_h2o, 0.0)
+
+            w_sw = min(
+                max(m_h2o / H2O_MAX, 0.0),
+                0.85
+            )
+
         # --- 标准环境 SET 等（保持原样） ---
         q_skin = q_sensible + e_skin
         k_clo = 0.25
@@ -223,7 +371,6 @@ def two_nodes_optimized(
         r_ecl_s = r_cl_s / (lr * i_cl_s)
         h_d_s = 1.0 / (r_a_s + r_cl_s)
         h_e_s = 1.0 / (r_ea_s + r_ecl_s)
-        # calculate Standard Effective Temperature (SET)
         delta = 0.0001
         dx = 100.0
         set_old = round(t_skin - q_skin / h_d_s, 2)
@@ -262,7 +409,7 @@ def two_nodes_optimized(
             # ====== 基本索引 ======
             "step": n_simulation,
             "dt": dt,
-            "set":_set,
+
 
 
             # ====== 环境参数 ======
@@ -337,7 +484,7 @@ def two_nodes_optimized(
             "q_sensible": q_sensible,
             "e_skin": e_skin,
             "e_max": e_max,
-            "e_rsw": e_rsw,
+            "e_rsw":e_sw,
             "e_diff": e_diff,
             "w": w,
 
@@ -387,10 +534,8 @@ def two_nodes_optimized(
         df.to_csv(csv_name, index=False)
         print(f"✅ Full intermediate variables saved to {csv_name}")
 
-    all_results = {key: [d[key] for d in debug_records] for key in debug_records[0].keys()}
+    return T_CORE, T_SKIN, dT_CORE, dT_SKIN, W_SKIN,SET
 
-    # 3. 统一返回
-    return T_CORE, T_SKIN, dT_CORE, dT_SKIN, W_SKIN, SET, all_results
 
 import pandas as pd
 
